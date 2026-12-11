@@ -1,0 +1,19 @@
+name: Keep the recorder switched on
+
+# GitHub pauses scheduled jobs in repos with no activity for 60 days.
+# Re-enabling the workflow every week stops that from happening.
+on:
+  schedule:
+    - cron: "17 4 * * 1"       # Mondays 04:17 UTC
+  workflow_dispatch: {}
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/poll.yml/enable"
