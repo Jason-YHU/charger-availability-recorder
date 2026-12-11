@@ -39,7 +39,7 @@ That keeps the database small, and it is exactly what you need to work out
 3. After about a minute the run should show a green tick. Click it to see a line like
    `ok: 140 requests, 60000 locations in NL, 9000 tracked locations, ... changes written`.
 
-From then on it runs by itself every 10 minutes.
+From then on it runs by itself every 10 minutes. The run stays "in progress" for about 6 hours; that is normal.
 
 ## Checking on it
 In Supabase **SQL Editor** you can run:
@@ -52,8 +52,10 @@ In Supabase **SQL Editor** you can run:
   without limits (a private repo gets 2,000 free minutes a month, and this job needs about 4,300).
   Only the code is public. The data lives in your Supabase database, which is locked to the public
   API (row level security is on), and the password is stored as a GitHub secret.
-- **Timing.** GitHub can start scheduled runs a few minutes late or, at very busy times, skip one.
-  Every run is logged in `poll_runs`, so gaps are visible and the analysis can allow for them.
+- **Timing.** GitHub's built-in schedule is unreliable (runs start late or not at all), so each
+  workflow run polls every 10 minutes for almost 6 hours and then starts the next run itself.
+  An hourly schedule restarts the chain if it ever stops. Every poll is logged in `poll_runs`,
+  so any gaps are visible and the analysis can allow for them.
 - **Staying switched on.** GitHub pauses scheduled jobs after 60 days without repo activity; the
   weekly "Keep the recorder switched on" job prevents that. Supabase pauses free projects that
   see no activity for a week, but the recorder writes to it every 10 minutes, so it stays awake.

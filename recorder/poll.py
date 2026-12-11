@@ -255,7 +255,7 @@ def store(conn, chargers, groups, now):
     return events, tracked
 
 
-def main():
+def poll_once():
     db_url = os.environ.get("DATABASE_URL")
     if not db_url:
         sys.exit("DATABASE_URL is not set. Add it as a GitHub secret (see SETUP.md).")
@@ -293,6 +293,35 @@ def main():
                             (fetcher.requests, repr(e)[:500], run_id))
             conn.commit()
             raise
+
+
+def main():
+    """Without arguments: poll once. With --loop-minutes N: poll every --every minutes for N minutes
+    (GitHub's own schedule is unreliable, so the workflow runs one long loop and then restarts itself)."""
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--loop-minutes", type=float, default=0)
+    ap.add_argument("--every", type=float, default=10)
+    args = ap.parse_args()
+    if not args.loop_minutes:
+        poll_once()
+        return
+    end = time.time() + args.loop_minutes * 60
+    period = args.every * 60
+    failures = 0
+    while True:
+        try:
+            poll_once()
+            failures = 0
+        except Exception as e:          # one bad poll should not stop the loop
+            failures += 1
+            print(f"poll failed: {e!r}", flush=True)
+            if failures >= 6:
+                raise
+        nxt = (time.time() // period + 1) * period      # next 10-minute mark on the clock
+        if nxt >= end:
+            break
+        time.sleep(max(0, nxt - time.time()))
 
 
 if __name__ == "__main__":

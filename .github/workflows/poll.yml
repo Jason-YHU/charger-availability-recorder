@@ -1,18 +1,26 @@
 name: Record charger availability
 
+# GitHub's built-in schedule often starts late or skips runs, so each run polls every
+# 10 minutes for almost 6 hours (the maximum job length) and then starts the next run itself.
+# The hourly schedule is only a safety net: if the chain ever stops, it restarts it.
+
 on:
   schedule:
-    - cron: "*/10 * * * *"     # every 10 minutes (GitHub may start runs a few minutes late)
-  workflow_dispatch: {}        # lets you press "Run workflow" by hand
+    - cron: "7 * * * *"
+  workflow_dispatch: {}
 
 concurrency:
   group: poll
   cancel-in-progress: false
 
+permissions:
+  contents: read
+  actions: write
+
 jobs:
   poll:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 359
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -20,7 +28,13 @@ jobs:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt
-      - name: Poll DOT-NL and save changes
+      - name: Poll DOT-NL every 10 minutes and save changes
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-        run: python recorder/poll.py
+          PYTHONUNBUFFERED: "1"
+        run: python recorder/poll.py --loop-minutes 340 --every 10
+      - name: Start the next run
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/${{ github.repository }}/actions/workflows/poll.yml/dispatches" -f ref=main
