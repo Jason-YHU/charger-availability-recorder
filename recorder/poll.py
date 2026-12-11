@@ -24,7 +24,7 @@ API_URL = os.environ.get(
     "https://dotnl.ndw.nu/api/rest/geojson/dynamic-road-status/charge-point-data/v1/features",
 )
 FEATURE_CAP = 1000            # API returns at most this many features per request
-MAX_REQ_PER_SEC = 6           # API limit is 10/s; stay well under it
+MAX_REQ_PER_SEC = 5           # API limit is 10/s; stay well under it
 WORKERS = 4
 NL_BBOX = (3.2, 50.7, 7.3, 53.6)          # min_lon, min_lat, max_lon, max_lat
 AMSTERDAM_BBOX = (4.72, 52.27, 5.08, 52.43)
@@ -53,26 +53,29 @@ class Fetcher:
         self.session.headers["User-Agent"] = "charger-availability-recorder/1.0"
         self.limiter = RateLimiter(MAX_REQ_PER_SEC)
         self.requests = 0
+        self.failed_tiles = 0
         self.count_lock = threading.Lock()
 
-    def tile(self, bbox) -> list[dict]:
+    def tile(self, bbox):
+        """Returns the features in bbox, or None if the tile kept failing."""
         params = {"bbox": ",".join(f"{v:.6f}" for v in bbox)}
-        for attempt in range(5):
+        problem = ""
+        for attempt in range(6):
             self.limiter.wait()
             with self.count_lock:
                 self.requests += 1
             try:
                 r = self.session.get(API_URL, params=params, timeout=60)
-            except requests.RequestException:
-                time.sleep(2 ** attempt)
-                continue
-            if r.status_code == 200:
-                return r.json().get("features") or []
-            if r.status_code in (429, 500, 502, 503, 504):
-                time.sleep(2 ** attempt)
-                continue
-            r.raise_for_status()
-        raise RuntimeError(f"giving up on tile {bbox}")
+                if r.status_code == 200:
+                    return r.json().get("features") or []
+                problem = f"HTTP {r.status_code}: {r.text[:200]!r}"
+            except (requests.RequestException, ValueError) as e:
+                problem = repr(e)[:200]
+            time.sleep(min(30, 2 ** attempt))
+        print(f"tile {bbox} failed: {problem}", flush=True)
+        with self.count_lock:
+            self.failed_tiles += 1
+        return None
 
 
 def split(bbox):
@@ -105,6 +108,9 @@ def scan(fetcher: Fetcher, tiles):
             results = list(pool.map(fetcher.tile, pending))
             next_round = []
             for bbox, feats in zip(pending, results):
+                if feats is None:          # keep the tile for next time, skip it this run
+                    leaves.append((bbox, None))
+                    continue
                 if len(feats) >= FEATURE_CAP and (bbox[2] - bbox[0]) > 0.002:
                     next_round.extend(split(bbox))
                     continue
@@ -266,16 +272,19 @@ def main():
             features, leaves = scan(fetcher, initial_tiles() if rescan else tiles)
             if len(features) == 0:
                 raise RuntimeError("feed returned no chargers at all")
+            if fetcher.failed_tiles > max(3, len(leaves) // 10):
+                raise RuntimeError(f"{fetcher.failed_tiles} of {len(leaves)} tiles failed")
             chargers, groups = to_records(features)
             events, tracked = store(conn, chargers, groups, started)
             with conn.cursor() as cur:
                 if rescan or len(leaves) != len(tiles):
                     save_tiles(cur, leaves)
                 cur.execute("""update poll_runs set finished_at = now(), ok = true, requests = %s,
-                               features_seen = %s, groups_tracked = %s, events_written = %s where id = %s""",
-                            (fetcher.requests, len(features), tracked, events, run_id))
+                               features_seen = %s, groups_tracked = %s, events_written = %s, error = %s where id = %s""",
+                            (fetcher.requests, len(features), tracked, events,
+                             f"{fetcher.failed_tiles} tiles skipped" if fetcher.failed_tiles else None, run_id))
             conn.commit()
-            print(f"ok: {fetcher.requests} requests, {len(features)} locations in NL, "
+            print(f"ok: {fetcher.requests} requests, {fetcher.failed_tiles} failed tiles, {len(features)} locations in NL, "
                   f"{len(chargers)} tracked locations, {tracked} connector groups, {events} changes written")
         except Exception as e:
             conn.rollback()
